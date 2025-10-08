@@ -1,0 +1,47 @@
+# Weights & Biases Configuration - Theo dõi và logging thí nghiệm
+wandb:
+  api_key: 137834a14d24a94f1371552f73fd1e8c913b3862  # API key để xác thực với wandb
+  project: doclayout                                  # Tên project trên wandb
+  # entity: thanhnx                                   # Xóa entity để dùng default account
+  job_type: train 
+# Model Configuration - Cấu hình về model architecture
+model:
+  pretrained_model_name: ./pretrained/VGT_pretrain_model.pth  # Model pretrained VGT
+  architecture: VGT                                            # Kiến trúc model (VGT, DiT, LayoutLM, etc.)
+  backbone: cascade_rcnn                                       # Backbone detection (cascade_rcnn, faster_rcnn)
+  num_labels: 8                                                # Số lượng classes (0-7 = 8 labels)
+  id2label:                                                    # Mapping từ class ID sang tên class
+    '0': 'O'                                                   # Class 0
+    '1': '1'                                                   # Class 1
+    '2': '2'                                                   # Class 2
+    '3': '3'                                                   # Class 3
+    '4': '4'                                                   # Class 4
+    '5': '5'                                                   # Class 5
+    '6': '6'                                                   # Class 6
+    '7': '7'                                                   # Class 7
+  image_size: [1024, 1024]                                     # Kích thước ảnh đầu vào [height, width]
+
+# Data Configuration - Cấu hình về dữ liệu training
+data:
+  train: data/train.txt                              # File chứa danh sách ảnh training
+  validation: data/val.txt                           # File chứa danh sách ảnh validation
+  test: data/test.txt                                # File chứa danh sách ảnh test
+  batch_size: 2                                      # Batch size cho mỗi GPU/CPU trong quá trình training
+
+# Training Configuration - Cấu hình cho quá trình huấn luyện
+training:
+  num_epochs: 50                                     # Tổng số epoch để huấn luyện
+  learning_rate: 5.0e-5                              # Tốc độ học ban đầu cho optimizer
+  optimizer: AdamW                                   # Loại optimizer (ví dụ: AdamW, SGD)
+  weight_decay: 0.01                                 # Giá trị weight decay để tránh overfitting
+  warmup_ratio: 0.1                                  # Tỷ lệ số bước warmup so với tổng số bước training
+  warmup_steps: 500                                  # Số bước warmup cố định (nếu không dùng ratio)
+  output_dir: ./output/                              # Thư mục lưu trữ model checkpoints và kết quả
+  logging_steps: 100                                 # Ghi log và gửi lên wandb sau mỗi N bước
+  save_steps: 1000                                   # Lưu checkpoint sau mỗi N bước
+  eval_steps: 500                                    # Đánh giá trên validation set sau mỗi N bước
+  checkpoint_interval: 5                             # Lưu checkpoint mỗi N epochs
+  save_best_only: True                               # Chỉ lưu best model (theo validation metric)
+  metric_for_best_model: mAP                         # Metric để xác định best model
+  gradient_accumulation_steps: 4                     # Số bước accumulate gradient trước khi update
+  mixed_precision: True                              # Sử dụng mixed precision training (FP16)

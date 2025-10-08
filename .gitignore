@@ -1,0 +1,104 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# PyTorch & Deep Learning Models
+*.pth
+*.pt
+*.ckpt
+*.pkl
+*.pickle
+*.h5
+*.hdf5
+*.pb
+*.onnx
+*.caffemodel
+
+# Training outputs
+output/
+log/
+logs/
+checkpoints/
+runs/
+results/
+*.log
+
+# Weights & Biases
+wandb/
+*.wandb
+
+# Data directories (usually large)
+data/train/images/
+data/val/images/
+data/test/images/
+
+data/train/labels/
+data/val/labels/
+data/test/labels/
+# Keep structure but ignore images, labels can be regenerated
+# Keep annotation files (*.txt, *.json)
+
+# Pretrained models directory (4.7GB!)
+pretrained/
+
+# Jupyter Notebook
+.ipynb_checkpoints
+*.ipynb
+
+# IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Environment
+venv/
+env/
+ENV/
+.env
+.venv
+
+# Detectron2 build artifacts
+detectron2/build/
+detectron2/detectron2.egg-info/
+*.so
+
+# Temporary files
+*.tmp
+*.bak
+*.swp
+.cache/
+tmp/
+
+# OS
+Thumbs.db
+.DS_Store
+
+# COCO annotations (can be regenerated)
+data/annotations/
+
+# Specific to this project
+# Keep these cloned repos as submodules or remove if not needed
+# AdvancedLiterateMachinery/
+# vgt_repo/

@@ -1,0 +1,50 @@
+_BASE_: "Base-RCNN-FPN.yaml"
+MODEL:
+  MASK_ON: False
+  META_ARCHITECTURE: "VGT"
+  WORDGRID:
+    VOCAB_SIZE: 30552
+    EMBEDDING_DIM: 64
+    MODEL_PATH: ""  # Leave empty if not using text embedding
+    USE_PRETRAIN_WEIGHT: False  # Set to True if you have embedding model
+  PIXEL_MEAN: [ 127.5, 127.5, 127.5 ]
+  PIXEL_STD: [ 127.5, 127.5, 127.5 ]
+  BACKBONE:
+    NAME: "build_VGT_fpn_backbone"
+  WEIGHTS: "./pretrained/VGT_pretrain_model.pth"  # VGT pretrained weights
+  VIT:
+    NAME: "VGT_dit_base_patch16"
+    MERGE_TYPE: "Sum"
+  ROI_HEADS:
+    NAME: CascadeROIHeads
+    NUM_CLASSES: 8  # 8 classes (0-7)
+  ROI_BOX_HEAD:
+    CLS_AGNOSTIC_BBOX_REG: True
+  RPN:
+    POST_NMS_TOPK_TRAIN: 2000
+    POST_NMS_TOPK_TEST: 1000
+SOLVER:
+  BASE_LR: 0.0001  # Learning rate
+  WARMUP_ITERS: 500  # Warmup steps
+  WARMUP_FACTOR: 0.001
+  STEPS: (30000, 40000)  # Learning rate decay steps
+  MAX_ITER: 50000  # Total iterations (50 epochs * ~1000 batches)
+  IMS_PER_BATCH: 2  # Batch size = 2 (from config.yml)
+  CHECKPOINT_PERIOD: 5000  # Save checkpoint every 5000 iterations (~5 epochs)
+  AMP:
+    ENABLED: True  # Mixed precision training
+INPUT:
+  MIN_SIZE_TRAIN: (1024,)
+  MAX_SIZE_TRAIN: 1024
+  MIN_SIZE_TEST: 1024
+  MAX_SIZE_TEST: 1024
+TEST:
+  EVAL_PERIOD: 2000  # Evaluate every 2000 iterations
+  DETECTIONS_PER_IMAGE: 100
+DATASETS:
+  TRAIN: ("vietnamese_doc_train",)
+  TEST: ("vietnamese_doc_val",)
+DATALOADER:
+  NUM_WORKERS: 4
+  FILTER_EMPTY_ANNOTATIONS: True
+OUTPUT_DIR: "./output"

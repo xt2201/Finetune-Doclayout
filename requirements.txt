@@ -1,0 +1,30 @@
+# Core deep learning frameworks
+torch>=2.0.0
+torchvision>=0.15.0
+
+# Experiment tracking và logging
+wandb
+rich
+tqdm
+
+# Model frameworks
+transformers
+detectron2 @ git+https://github.com/facebookresearch/detectron2.git
+
+# ModelScope để download VGT model
+modelscope
+
+# Data processing
+Pillow
+opencv-python
+numpy
+pyyaml
+scikit-learn
+
+# Augmentation
+albumentations
+
+# Utilities
+timm
+fvcore
+pycocotools
