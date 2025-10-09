@@ -98,7 +98,10 @@ Thumbs.db
 # COCO annotations (can be regenerated)
 data/annotations/
 
-# Specific to this project
-# Keep these cloned repos as submodules or remove if not needed
-# AdvancedLiterateMachinery/
-# vgt_repo/
+# Specific to this project - External repos (too large, clone separately)
+AdvancedLiterateMachinery/
+vgt_repo/
+detectron2/
+
+data.zip
+docs

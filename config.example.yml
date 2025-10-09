@@ -1,6 +1,6 @@
 # Weights & Biases Configuration - Theo dõi và logging thí nghiệm
 wandb:
-  api_key: 137834a14d24a94f1371552f73fd1e8c913b3862  # API key để xác thực với wandb
+  api_key:                                            # API key để xác thực với wandb
   project: doclayout                                  # Tên project trên wandb
   # entity: thanhnx                                   # Xóa entity để dùng default account
   job_type: train 
@@ -9,16 +9,17 @@ model:
   pretrained_model_name: ./pretrained/VGT_pretrain_model.pth  # Model pretrained VGT
   architecture: VGT                                            # Kiến trúc model (VGT, DiT, LayoutLM, etc.)
   backbone: cascade_rcnn                                       # Backbone detection (cascade_rcnn, faster_rcnn)
-  num_labels: 8                                                # Số lượng classes (0-7 = 8 labels)
+  num_labels: 9                                                # Số lượng classes (0-8 = 9 labels)
   id2label:                                                    # Mapping từ class ID sang tên class
-    '0': 'O'                                                   # Class 0
-    '1': '1'                                                   # Class 1
-    '2': '2'                                                   # Class 2
-    '3': '3'                                                   # Class 3
-    '4': '4'                                                   # Class 4
-    '5': '5'                                                   # Class 5
-    '6': '6'                                                   # Class 6
-    '7': '7'                                                   # Class 7
+    '0': 'useless'                                             # Class 0 - Useless elements
+    '1': 'form'                                                # Class 1 - Form elements
+    '2': 'figure'                                              # Class 2 - Figures/Images/Charts
+    '3': 'title'                                               # Class 3 - Document title
+    '4': 'table'                                               # Class 4 - Tables
+    '5': 'list-item'                                           # Class 5 - List items/Bullet points
+    '6': 'text'                                                # Class 6 - Main text/Paragraphs
+    '7': 'header'                                              # Class 7 - Headers/Section headers
+    '8': 'footnote'                                            # Class 8 - Footnotes/References
   image_size: [1024, 1024]                                     # Kích thước ảnh đầu vào [height, width]
 
 # Data Configuration - Cấu hình về dữ liệu training
