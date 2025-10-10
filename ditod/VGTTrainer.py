@@ -372,6 +372,29 @@ class DefaultPredictor:
             return predictions
         
 
+class SafeLRSchedulerHook(hooks.LRScheduler):
+    """LR scheduler hook that waits until an optimizer step has occurred."""
+
+    def after_step(self):
+        optimizer = self._optimizer or getattr(self.trainer, "optimizer", None)
+        scheduler = self.scheduler
+        if optimizer is None or scheduler is None:
+            return
+
+        optimizer_steps = getattr(optimizer, "_step_count", None)
+        scheduler_steps = getattr(scheduler, "_step_count", None)
+
+        if (
+            optimizer_steps is not None
+            and scheduler_steps is not None
+            and optimizer_steps <= scheduler_steps
+        ):
+            # Skip stepping until the optimizer has taken a step to avoid PyTorch warnings.
+            return
+
+        super().after_step()
+
+
 class VGTTrainer(TrainerBase):
     """
     A trainer with default training logic. It does the following:
@@ -485,7 +508,7 @@ class VGTTrainer(TrainerBase):
 
         ret = [
             hooks.IterationTimer(),
-            hooks.LRScheduler(),
+            SafeLRSchedulerHook(),
             hooks.PreciseBN(
                 # Run at the same freq as (but before) evaluation.
                 cfg.TEST.EVAL_PERIOD,

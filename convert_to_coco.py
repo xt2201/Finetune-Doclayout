@@ -51,11 +51,14 @@ def convert_yolo_to_coco(txt_file, output_json, image_dir_prefix=""):
     with open('config.yml', 'r') as f:
         config = yaml.safe_load(f)
     
-    # Create categories from id2label
+    # Create categories from id2label (COCO expects category ids starting at 1)
     id2label = config['model']['id2label']
+    category_id_map = {}
     for class_id, class_name in id2label.items():
+        dataset_category_id = int(class_id) + 1
+        category_id_map[int(class_id)] = dataset_category_id
         coco_data["categories"].append({
-            "id": int(class_id),
+            "id": dataset_category_id,
             "name": class_name,
             "supercategory": "layout"
         })
@@ -70,22 +73,25 @@ def convert_yolo_to_coco(txt_file, output_json, image_dir_prefix=""):
     
     for image_id, img_path in enumerate(tqdm(image_paths), start=1):
         # Get image info
-        full_img_path = img_path
-        if not os.path.exists(full_img_path):
+        full_img_path = Path(image_dir_prefix) / img_path if image_dir_prefix else Path(img_path)
+
+        if not full_img_path.exists():
             print(f"Warning: Image not found: {full_img_path}")
             continue
-        
+
         try:
             img = Image.open(full_img_path)
             img_width, img_height = img.size
         except Exception as e:
             print(f"Error loading image {full_img_path}: {e}")
             continue
-        
+
+        dataset_file_name = Path(img_path).as_posix()
+
         # Add image info
         coco_data["images"].append({
             "id": image_id,
-            "file_name": os.path.basename(img_path) if not image_dir_prefix else img_path,
+            "file_name": dataset_file_name,
             "width": img_width,
             "height": img_height
         })
@@ -93,18 +99,23 @@ def convert_yolo_to_coco(txt_file, output_json, image_dir_prefix=""):
         # Get corresponding label file
         label_path = img_path.replace('/images/', '/labels/')
         label_path = os.path.splitext(label_path)[0] + '.txt'
-        
-        if not os.path.exists(label_path):
+        full_label_path = Path(image_dir_prefix) / label_path if image_dir_prefix else Path(label_path)
+
+        if not full_label_path.exists():
             continue
-        
+
         # Parse YOLO labels
-        with open(label_path, 'r') as f:
+        with open(full_label_path, 'r') as f:
             for line in f:
                 parts = line.strip().split()
                 if len(parts) < 5:
                     continue
                 
                 class_id = int(parts[0])
+                if class_id not in category_id_map:
+                    raise ValueError(
+                        f"Class id {class_id} from {full_label_path} is not defined in config.yml id2label."
+                    )
                 yolo_bbox = list(map(float, parts[1:5]))
                 
                 # Convert to COCO bbox
@@ -117,7 +128,7 @@ def convert_yolo_to_coco(txt_file, output_json, image_dir_prefix=""):
                 coco_data["annotations"].append({
                     "id": annotation_id,
                     "image_id": image_id,
-                    "category_id": class_id,
+                    "category_id": category_id_map[class_id],
                     "bbox": coco_bbox,
                     "area": area,
                     "iscrowd": 0,

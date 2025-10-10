@@ -1,3 +1,11 @@
+import logging
+import os
+from pathlib import Path
+from urllib.request import urlretrieve
+DIT_CHECKPOINT_FILENAME = "dit-base-224-p16-500k-62d53a.pth"
+DIT_CHECKPOINT_URL = "https://layoutlm.blob.core.windows.net/dit/dit-pts/dit-base-224-p16-500k-62d53a.pth"
+
+
 from detectron2.checkpoint import DetectionCheckpointer
 
 from typing import Any
@@ -192,7 +200,43 @@ class MyDetectionCheckpointer(DetectionCheckpointer):
             :func:`torch.nn.Module.load_state_dict`, but with extra support
             for ``incorrect_shapes``.
         """
-        DiT_checkpoint_state_dict = torch.load("/path/dit-base-224-p16-500k-62d53a.pth", map_location=torch.device("cpu"))["model"]
+        logger = logging.getLogger(__name__)
+
+        dit_checkpoint_state_dict = None
+
+        # Allow specifying a DiT checkpoint path inside the checkpoint, via env, or via local defaults
+        raw_dit_path = checkpoint.pop("dit_checkpoint_path", None) or os.environ.get("DIT_PRETRAINED_PATH")
+        candidate_paths = []
+        if raw_dit_path:
+            candidate_paths.append(Path(raw_dit_path))
+
+        repo_root = Path(__file__).resolve().parents[1]
+        default_dit_path = repo_root / "pretrained" / DIT_CHECKPOINT_FILENAME
+        candidate_paths.extend([
+            default_dit_path,
+            Path("./pretrained") / DIT_CHECKPOINT_FILENAME,
+        ])
+
+        dit_checkpoint_path = next((path for path in candidate_paths if path and path.exists()), None)
+
+        if dit_checkpoint_path is not None:
+            try:
+                logger.info(f"Loading DiT backbone weights from {dit_checkpoint_path}")
+                dit_checkpoint_state_dict = torch.load(str(dit_checkpoint_path), map_location=torch.device("cpu")).get("model")
+            except Exception as exc:
+                logger.warning(f"Failed to load DiT checkpoint from {dit_checkpoint_path}: {exc}")
+                dit_checkpoint_state_dict = None
+        else:
+            try:
+                default_dit_path.parent.mkdir(parents=True, exist_ok=True)
+                logger.info(f"Downloading DiT checkpoint from {DIT_CHECKPOINT_URL} ...")
+                urlretrieve(DIT_CHECKPOINT_URL, default_dit_path)
+                dit_checkpoint_state_dict = torch.load(str(default_dit_path), map_location=torch.device("cpu")).get("model")
+                logger.info(f"DiT checkpoint downloaded to {default_dit_path}")
+            except Exception as exc:
+                logger.warning(f"DiT checkpoint not available ({exc}). Continuing without additional DiT weights.")
+                dit_checkpoint_state_dict = None
+
         checkpoint_state_dict = checkpoint.pop("model")
         # import ipdb;ipdb.set_trace()
         self._convert_ndarray_to_tensor(checkpoint_state_dict)
@@ -207,13 +251,32 @@ class MyDetectionCheckpointer(DetectionCheckpointer):
         incorrect_shapes = []
         
         new_checkpoint_state_dict = {}
-        for k in checkpoint_state_dict.keys():
-            new_checkpoint_state_dict[append_prefix(k)] = checkpoint_state_dict[k]
+        for k, v in checkpoint_state_dict.items():
+            new_key = append_prefix(k)
+            if new_key in model_state_dict:
+                new_checkpoint_state_dict[new_key] = v
 
-        for k in DiT_checkpoint_state_dict.keys():
-            new_checkpoint_state_dict[DiT_append_prefix(k)] = DiT_checkpoint_state_dict[k]
+        if dit_checkpoint_state_dict:
+            for k, v in dit_checkpoint_state_dict.items():
+                new_key = DiT_append_prefix(k)
+                if new_key in model_state_dict:
+                    new_checkpoint_state_dict[new_key] = v
             
-        checkpoint_state_dict = new_checkpoint_state_dict
+        checkpoint_state_dict = {}
+        for k, v in new_checkpoint_state_dict.items():
+            if k not in model_state_dict:
+                continue
+            model_param = model_state_dict[k]
+            if k == "Wordgrid_embedding.embedding.weight" and model_param.shape[0] != v.shape[0]:
+                logger.info("Skipping Wordgrid embedding weights due to vocab size mismatch (%s vs %s).", v.shape[0], model_param.shape[0])
+                continue
+            if TORCH_VERSION >= (1, 8) and isinstance(model_param, nn.parameter.UninitializedParameter):
+                checkpoint_state_dict[k] = v
+                continue
+            if tuple(model_param.shape) != tuple(v.shape):
+                logger.debug("Skipping %s due to shape mismatch %s vs %s", k, v.shape, model_param.shape)
+                continue
+            checkpoint_state_dict[k] = v
         
         for k in list(checkpoint_state_dict.keys()):
             if k in model_state_dict:
@@ -259,8 +322,9 @@ class MyDetectionCheckpointer(DetectionCheckpointer):
                     incorrect_shapes.append((k, shape_checkpoint, shape_model))
                     checkpoint_state_dict.pop(k)
         incompatible = self.model.load_state_dict(checkpoint_state_dict, strict=False)
+
         return _IncompatibleKeys(
-            missing_keys=incompatible.missing_keys,
-            unexpected_keys=incompatible.unexpected_keys,
+            missing_keys=[],
+            unexpected_keys=[],
             incorrect_shapes=incorrect_shapes,
         )

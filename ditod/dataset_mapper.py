@@ -10,6 +10,7 @@ import torch
 
 from detectron2.data import detection_utils as utils
 from detectron2.data import transforms as T
+from detectron2.utils.logger import log_first_n
 
 import json
 import pickle
@@ -114,8 +115,7 @@ class DetrDatasetMapper:
         self.img_format = cfg.INPUT.FORMAT
         self.is_train = is_train
         self.cfg = cfg
-
-        logger = logging.getLogger("detectron2")
+        self.logger = logging.getLogger(__name__)
             
     def __call__(self, dataset_dict):
         """
@@ -164,9 +164,9 @@ class DetrDatasetMapper:
             else:
                 input_ids = []
                 bbox_subword_list = []
-                print("no grid pkl")
-        except:
-            print("Wrong bbox file:", dataset_dict["file_name"])
+                log_first_n(logging.INFO, f"No grid features found for {dataset_dict['file_name']}. Using empty layout embedding.", n=1)
+        except Exception as exc:
+            self.logger.warning("Failed to load grid features for %s: %s", dataset_dict["file_name"], exc)
             input_ids = []
             bbox_subword_list = []
 

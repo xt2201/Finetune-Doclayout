@@ -22,6 +22,7 @@ from detectron2.config import get_cfg
 from detectron2.data import MetadataCatalog
 from detectron2.data import build_detection_test_loader, build_detection_train_loader
 from detectron2.engine import default_argument_parser, default_setup, launch
+from detectron2.engine import hooks as engine_hooks
 from detectron2.engine.hooks import HookBase
 from detectron2.evaluation import COCOEvaluator, inference_on_dataset
 from detectron2.data.datasets import register_coco_instances
@@ -31,11 +32,13 @@ from detectron2.utils.visualizer import ColorMode, Visualizer
 
 # VGT imports
 from ditod import add_vit_config, DetrDatasetMapper, VGTTrainer
+from detectron2.utils.events import get_event_storage
 
 # Rich console imports
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
+from rich.progress import BarColumn, Progress, TaskProgressColumn, TimeElapsedColumn, TimeRemainingColumn
 from rich import print as rprint
 
 console = Console()
@@ -157,6 +160,104 @@ class PeriodicDatasetEvaluator(HookBase):
         except Exception as exc:  # noqa: BLE001
             console.print(f"[red]Evaluation hook failed: {exc}[/red]")
 
+
+class RichProgressBarHook(HookBase):
+    """Render a Rich progress bar with live loss and lr updates."""
+
+    def __init__(self, total_iters, refresh_period=20, extra_metrics=None):
+        super().__init__()
+        self.total_iters = max(int(total_iters), 1)
+        self.refresh_period = max(int(refresh_period), 1)
+        self.extra_metrics = list(extra_metrics or [])
+        self._progress = None
+        self._task_id = None
+        self._last_refresh_iter = 0
+
+    def before_train(self):
+        if not comm.is_main_process():
+            return
+        self._progress = Progress(
+            "[bold cyan]{task.description}",
+            BarColumn(bar_width=None),
+            TaskProgressColumn(),
+            TimeElapsedColumn(),
+            TimeRemainingColumn(),
+            console=console,
+            transient=True,
+        )
+        self._progress.start()
+        self._task_id = self._progress.add_task("Training", total=self.total_iters)
+
+    def after_step(self):
+        if not comm.is_main_process() or self._task_id is None:
+            return
+
+        current_iter = self.trainer.iter - self.trainer.start_iter + 1
+        if current_iter < 0:
+            return
+
+        should_refresh = current_iter == self.total_iters or (
+            current_iter - self._last_refresh_iter
+        ) >= self.refresh_period
+
+        if not should_refresh:
+            return
+
+        description = self._build_description(current_iter)
+        self._progress.update(self._task_id, completed=current_iter, description=description)
+        self._last_refresh_iter = current_iter
+
+    def after_train(self):
+        if not comm.is_main_process():
+            return
+        if self._progress is not None:
+            self._progress.stop()
+            self._progress = None
+            self._task_id = None
+
+    def _build_description(self, current_iter: int) -> str:
+        metrics = {}
+        try:
+            storage = get_event_storage()
+            metrics = storage.latest_with_smoothing_hint(1)
+        except Exception:  # noqa: BLE001
+            metrics = {}
+
+        loss = self._format_metric(metrics, "total_loss", precision=3)
+        lr = self._format_metric(metrics, "lr", precision=6)
+        data_time = self._format_metric(metrics, "data_time", precision=3)
+
+        parts = [f"Iter {current_iter}/{self.total_iters}"]
+        parts.append(f"loss={loss if loss is not None else '--'}")
+        parts.append(f"lr={lr if lr is not None else '--'}")
+        if data_time is not None:
+            parts.append(f"data={data_time}")
+
+        for key in self.extra_metrics:
+            value = self._format_metric(metrics, key, precision=3)
+            if value is not None:
+                parts.append(f"{key}={value}")
+
+        return " | ".join(parts)
+
+    @staticmethod
+    def _format_metric(metrics: dict, key: str, precision: int = 4):
+        entry = metrics.get(key)
+        if not entry:
+            return None
+
+        if isinstance(entry, (tuple, list)) and entry:
+            value = entry[0]
+        else:
+            value = entry
+
+        if value is None:
+            return None
+
+        if isinstance(value, (int, float)):
+            return f"{value:.{precision}f}"
+        return str(value)
+
     def _run_evaluation(self, iteration: int):
         model = self.trainer.model
         was_training = model.training
@@ -225,6 +326,43 @@ class PeriodicDatasetEvaluator(HookBase):
             })
 
 
+class SafeCOCOEvaluator(COCOEvaluator):
+    """COCO evaluator tolerant to missing info/licenses metadata."""
+
+    def _ensure_metadata(self):
+        import logging
+        logger = logging.getLogger(__name__)
+        
+        coco_api = getattr(self, "_coco_api", None)
+        dataset = getattr(coco_api, "dataset", None)
+        if not dataset:
+            return
+
+        if not dataset.get("info"):
+            logger.info("Adding missing 'info' field to COCO dataset")
+            dataset["info"] = {
+                "description": f"Dataset {self._metadata.name}",
+                "version": "1.0",
+                "year": datetime.now().year,
+                "contributor": "Finetune-Doclayout",
+                "date_created": datetime.now().isoformat(),
+            }
+
+        if "licenses" not in dataset or not dataset["licenses"]:
+            logger.info("Adding missing 'licenses' field to COCO dataset")
+            dataset["licenses"] = [
+                {
+                    "id": 1,
+                    "name": "Unknown",
+                    "url": "",
+                }
+            ]
+
+    def _eval_predictions(self, predictions, img_ids=None):
+        self._ensure_metadata()
+        return super()._eval_predictions(predictions, img_ids)
+
+
 class VGTTrainerWithWandb(VGTTrainer):
     """
     VGT Trainer với Wandb integration và Rich logging.
@@ -236,6 +374,8 @@ class VGTTrainerWithWandb(VGTTrainer):
         self.visualization_cfg = visualization_cfg or {}
         self.evaluation_cfg = evaluation_cfg or {}
         super().__init__(cfg)
+        self.logging_period = int(self.cfg.SOLVER.LOGGING_ITERS) if "LOGGING_ITERS" in self.cfg.SOLVER else 100
+        self.extra_log_metrics = list(self.cfg.SOLVER.LOG_METRICS) if "LOG_METRICS" in self.cfg.SOLVER else []
         self.setup_wandb()
     
     def setup_wandb(self):
@@ -259,11 +399,11 @@ class VGTTrainerWithWandb(VGTTrainer):
                 console.print(f"[yellow]⚠️  Wandb initialization failed: {e}[/yellow]")
 
     def build_hooks(self):
-        hooks = super().build_hooks()
+        hook_list = super().build_hooks()
         dataset_name = self.visualization_cfg.get("dataset_name")
         period = self.visualization_cfg.get("period")
         if dataset_name and period:
-            hooks.append(
+            hook_list.append(
                 PeriodicTestVisualizer(
                     cfg=self.cfg,
                     dataset_name=dataset_name,
@@ -276,7 +416,7 @@ class VGTTrainerWithWandb(VGTTrainer):
         eval_dataset = self.evaluation_cfg.get("dataset_name")
         eval_period = self.evaluation_cfg.get("period")
         if eval_dataset and eval_period:
-            hooks.append(
+            hook_list.append(
                 PeriodicDatasetEvaluator(
                     cfg=self.cfg,
                     dataset_name=eval_dataset,
@@ -286,26 +426,61 @@ class VGTTrainerWithWandb(VGTTrainer):
                     prefix=self.evaluation_cfg.get("prefix", "test"),
                 )
             )
-        return hooks
+        if comm.is_main_process():
+            refresh = getattr(self, "logging_period", 20) or 20
+            extra_metrics = getattr(self, "extra_log_metrics", [])
+            progress_hook = RichProgressBarHook(
+                total_iters=self.max_iter,
+                refresh_period=refresh,
+                extra_metrics=extra_metrics,
+            )
+            for idx, existing_hook in enumerate(hook_list):
+                if isinstance(existing_hook, engine_hooks.PeriodicWriter):
+                    hook_list.insert(idx, progress_hook)
+                    break
+            else:
+                hook_list.append(progress_hook)
+        return hook_list
     
     def run_step(self):
         """Override run_step để thêm wandb logging"""
         super().run_step()
+
+        storage = getattr(self._trainer, "storage", None)
+        optimizer = getattr(self._trainer, "optimizer", None)
+        if storage is not None and optimizer is not None and optimizer.param_groups:
+            lr_value = optimizer.param_groups[0].get("lr")
+            if lr_value is not None:
+                storage.put_scalar("lr", float(lr_value), smoothing_hint=False)
         
-        # Log to wandb every N iterations
-        if self.iter % 100 == 0:
-            loss_dict = self._trainer.get_loss_dict()
-            if wandb.run:
-                wandb.log({
-                    "iteration": self.iter,
-                    **{f"train/{k}": v for k, v in loss_dict.items()}
-                })
+        # Log to wandb every configured number of iterations
+        log_period = getattr(self, "logging_period", 0)
+        if log_period and self.iter % log_period == 0 and wandb.run:
+            metrics_snapshot = storage.latest_with_smoothing_hint(1) if storage is not None else {}
+
+            def _extract(entry):
+                if isinstance(entry, (tuple, list)) and entry:
+                    return entry[0]
+                return entry
+
+            tracked_names = set(self.extra_log_metrics or [])
+            payload = {"iteration": self.iter}
+
+            for name, entry in metrics_snapshot.items():
+                value = _extract(entry)
+                if value is None:
+                    continue
+                if name == "lr" or name in tracked_names or name == "total_loss" or name.startswith("loss"):
+                    payload[f"train/{name}"] = value
+
+            if len(payload) > 1:
+                wandb.log(payload)
     
     @classmethod
     def build_evaluator(cls, cfg, dataset_name):
         """Build COCO evaluator"""
         output_folder = os.path.join(cfg.OUTPUT_DIR, "inference")
-        return COCOEvaluator(dataset_name, output_dir=output_folder)
+        return SafeCOCOEvaluator(dataset_name, output_dir=output_folder)
 
 
 def setup_cfg(args, config_path='config.yml', dataset_stats=None):
@@ -331,6 +506,70 @@ def setup_cfg(args, config_path='config.yml', dataset_stats=None):
     cfg.SOLVER.AMP.ENABLED = custom_cfg['training'].get('mixed_precision', True)
     cfg.OUTPUT_DIR = custom_cfg['training']['output_dir']
     cfg.MODEL.ROI_HEADS.NUM_CLASSES = custom_cfg['model']['num_labels']
+    cfg.SOLVER.LOGGING_ITERS = int(custom_cfg['training'].get('logging_steps', 20))
+    cfg.SOLVER.LOG_METRICS = custom_cfg['training'].get(
+        'log_metrics',
+        ['loss_cls', 'loss_box_reg', 'loss_rpn_cls', 'loss_rpn_loc'],
+    )
+
+    architecture = custom_cfg['model'].get('architecture')
+    if architecture:
+        cfg.MODEL.META_ARCHITECTURE = architecture
+
+    wordgrid_cfg = custom_cfg['model'].get('wordgrid')
+    if wordgrid_cfg:
+        model_path = wordgrid_cfg.get('model_path')
+        if model_path is not None:
+            cfg.MODEL.WORDGRID.MODEL_PATH = model_path
+        use_pretrain = wordgrid_cfg.get('use_pretrain_weight')
+        if use_pretrain is not None:
+            cfg.MODEL.WORDGRID.USE_PRETRAIN_WEIGHT = bool(use_pretrain)
+        embedding_dim = wordgrid_cfg.get('embedding_dim')
+        if embedding_dim is not None:
+            cfg.MODEL.WORDGRID.EMBEDDING_DIM = int(embedding_dim)
+        hidden_size = wordgrid_cfg.get('hidden_size')
+        if hidden_size is not None:
+            cfg.MODEL.WORDGRID.HIDDEN_SIZE = int(hidden_size)
+    else:
+        cfg.MODEL.WORDGRID.USE_PRETRAIN_WEIGHT = False
+
+    # Memory-sensitive settings
+    roi_bs = custom_cfg['training'].get('roi_batch_size_per_image')
+    if roi_bs is not None:
+        cfg.MODEL.ROI_HEADS.BATCH_SIZE_PER_IMAGE = int(roi_bs)
+    else:
+        cfg.MODEL.ROI_HEADS.BATCH_SIZE_PER_IMAGE = min(
+            cfg.MODEL.ROI_HEADS.BATCH_SIZE_PER_IMAGE,
+            256,
+        )
+
+    image_size = custom_cfg['model'].get('image_size')
+    if image_size:
+        min_size = int(min(image_size))
+        max_size = int(max(image_size))
+    else:
+        min_size = None
+        max_size = None
+
+    max_size_override = custom_cfg['training'].get('max_image_size')
+    if max_size_override is not None:
+        max_size = int(max_size_override)
+        if min_size is None:
+            min_size = max_size
+
+    if max_size is not None and min_size is not None and min_size > max_size:
+        min_size = max_size
+
+    if min_size is not None:
+        if isinstance(cfg.INPUT.MIN_SIZE_TRAIN, (list, tuple)):
+            cfg.INPUT.MIN_SIZE_TRAIN = (min_size,)
+        else:
+            cfg.INPUT.MIN_SIZE_TRAIN = min_size
+        cfg.INPUT.MIN_SIZE_TEST = min_size
+
+    if max_size is not None:
+        cfg.INPUT.MAX_SIZE_TRAIN = max_size
+        cfg.INPUT.MAX_SIZE_TEST = max_size
     
     derived = {}
     num_epochs = custom_cfg['training']['num_epochs']
@@ -495,17 +734,41 @@ def register_vietnamese_dataset():
 def main(args):
     """Main training function"""
     
+    # Create log directory
+    log_dir = Path("log")
+    log_dir.mkdir(parents=True, exist_ok=True)
+    
+    # Setup logging to file
+    import logging
+    from datetime import datetime
+    log_filename = log_dir / f"training_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log"
+    
+    # Configure root logger to write to both console and file
+    logging.basicConfig(
+        level=logging.INFO,
+        format='[%(asctime)s] [%(name)s] [%(levelname)s] %(message)s',
+        handlers=[
+            logging.FileHandler(log_filename),
+            logging.StreamHandler()
+        ]
+    )
+    
+    logger = logging.getLogger(__name__)
+    logger.info(f"Logging to {log_filename}")
+    
     # Print banner
     console.print("""
 [bold cyan]
 ╔══════════════════════════════════════════════════════════╗
 ║                                                          ║
 ║     Vision Grid Transformer (VGT) Training Pipeline      ║
-║        Vietnamese Document Layout Analysis              ║
+║        Vietnamese Document Layout Analysis               ║
 ║                                                          ║
 ╚══════════════════════════════════════════════════════════╝
 [/bold cyan]
     """)
+    
+    console.print(f"[green]📝 Logging to: {log_filename}[/green]")
     
     # Register dataset
     dataset_stats = register_vietnamese_dataset()
@@ -583,7 +846,12 @@ def main(args):
     trainer.resume_or_load(resume=args.resume)
     
     # Train
-    result = trainer.train()
+    try:
+        result = trainer.train()
+    except Exception as e:
+        logger = logging.getLogger(__name__)
+        logger.exception("Training failed with exception")
+        raise
     
     # Finish wandb
     if wandb.run:
@@ -594,18 +862,17 @@ def main(args):
         border_style="green"
     ))
     
+    # Log final message
+    logger = logging.getLogger(__name__)
+    logger.info(f"Training completed successfully. Results saved to {cfg.OUTPUT_DIR}")
+    
     return result
 
 
 if __name__ == "__main__":
     # Setup argument parser
     parser = default_argument_parser()
-    parser.add_argument(
-        "--config-file",
-        default="vgt_config.yaml",
-        metavar="FILE",
-        help="path to VGT config file"
-    )
+    parser.set_defaults(config_file="vgt_config.yaml")
     parser.add_argument("--debug", action="store_true", help="enable debug mode")
     
     args = parser.parse_args()

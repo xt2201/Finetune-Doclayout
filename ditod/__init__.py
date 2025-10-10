@@ -7,6 +7,27 @@
 # LICENSE file in the root directory of this source tree.
 # --------------------------------------------------------------------------------
 
+from functools import wraps
+
+import torch
+
+
+def _ensure_meshgrid_indexing():
+	"""Ensure torch.meshgrid always uses the new indexing kwarg."""
+
+	original_meshgrid = torch.meshgrid
+
+	@wraps(original_meshgrid)
+	def meshgrid_with_indexing(*tensors, **kwargs):
+		kwargs.setdefault("indexing", "ij")
+		return original_meshgrid(*tensors, **kwargs)
+
+	torch.meshgrid = meshgrid_with_indexing
+
+
+_ensure_meshgrid_indexing()
+
+
 from .config import add_vit_config
 from .VGTbackbone import build_VGT_fpn_backbone
 from .dataset_mapper import DetrDatasetMapper

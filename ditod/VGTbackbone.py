@@ -176,6 +176,8 @@ def build_PTM_VIT_Backbone(cfg):
     """
     # fmt: off
     name = cfg.MODEL.VIT.NAME
+    if not name:
+        name = "VGT_dit_base_patch16"
     out_features = cfg.MODEL.VIT.OUT_FEATURES
     drop_path = cfg.MODEL.VIT.DROP_PATH
     img_size = cfg.MODEL.VIT.IMG_SIZE
@@ -210,3 +212,9 @@ def build_VGT_fpn_backbone(cfg, input_shape: ShapeSpec):
         fuse_type=cfg.MODEL.FPN.FUSE_TYPE,
     )
     return backbone
+
+
+@BACKBONE_REGISTRY.register()
+def build_vit_fpn_backbone(cfg, input_shape: ShapeSpec):
+    """Alias for configs expecting the lowercase ViT FPN builder."""
+    return build_VGT_fpn_backbone(cfg, input_shape)

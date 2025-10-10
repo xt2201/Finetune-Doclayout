@@ -27,7 +27,7 @@ from functools import partial
 import torch.nn as nn
 import torch.nn.functional as F
 import torch.utils.checkpoint as checkpoint
-from timm.models.layers import drop_path, to_2tuple, trunc_normal_
+from timm.layers import drop_path, to_2tuple, trunc_normal_
 
 
 def _cfg(url='', **kwargs):
@@ -258,7 +258,7 @@ class Attention(nn.Module):
             # get pair-wise relative position index for each token inside the window
             coords_h = torch.arange(window_size[0])
             coords_w = torch.arange(window_size[1])
-            coords = torch.stack(torch.meshgrid([coords_h, coords_w]))  # 2, Wh, Ww
+            coords = torch.stack(torch.meshgrid(coords_h, coords_w, indexing="ij"))  # 2, Wh, Ww
             coords_flatten = torch.flatten(coords, 1)  # 2, Wh*Ww
             relative_coords = coords_flatten[:, :, None] - coords_flatten[:, None, :]  # 2, Wh*Ww, Wh*Ww
             relative_coords = relative_coords.permute(1, 2, 0).contiguous()  # Wh*Ww, Wh*Ww, 2
@@ -324,7 +324,7 @@ class Attention(nn.Module):
                 # get pair-wise relative position index for each token inside the window
                 coords_h = torch.arange(training_window_size[0])
                 coords_w = torch.arange(training_window_size[1])
-                coords = torch.stack(torch.meshgrid([coords_h, coords_w]))  # 2, Wh, Ww
+                coords = torch.stack(torch.meshgrid(coords_h, coords_w, indexing="ij"))  # 2, Wh, Ww
                 coords_flatten = torch.flatten(coords, 1)  # 2, Wh*Ww
                 relative_coords = coords_flatten[:, :, None] - coords_flatten[:, None, :]  # 2, Wh*Ww, Wh*Ww
                 relative_coords = relative_coords.permute(1, 2, 0).contiguous()  # Wh*Ww, Wh*Ww, 2
@@ -479,7 +479,7 @@ class RelativePositionBias(nn.Module):
         # get pair-wise relative position index for each token inside the window
         coords_h = torch.arange(window_size[0])
         coords_w = torch.arange(window_size[1])
-        coords = torch.stack(torch.meshgrid([coords_h, coords_w]))  # 2, Wh, Ww
+        coords = torch.stack(torch.meshgrid(coords_h, coords_w, indexing="ij"))  # 2, Wh, Ww
         coords_flatten = torch.flatten(coords, 1)  # 2, Wh*Ww
         relative_coords = coords_flatten[:, :, None] - coords_flatten[:, None, :]  # 2, Wh*Ww, Wh*Ww
         relative_coords = relative_coords.permute(1, 2, 0).contiguous()  # Wh*Ww, Wh*Ww, 2
@@ -523,7 +523,7 @@ class RelativePositionBias(nn.Module):
             # get pair-wise relative position index for each token inside the window
             coords_h = torch.arange(training_window_size[0])
             coords_w = torch.arange(training_window_size[1])
-            coords = torch.stack(torch.meshgrid([coords_h, coords_w]))  # 2, Wh, Ww
+            coords = torch.stack(torch.meshgrid(coords_h, coords_w, indexing="ij"))  # 2, Wh, Ww
             coords_flatten = torch.flatten(coords, 1)  # 2, Wh*Ww
             relative_coords = coords_flatten[:, :, None] - coords_flatten[:, None, :]  # 2, Wh*Ww, Wh*Ww
             relative_coords = relative_coords.permute(1, 2, 0).contiguous()  # Wh*Ww, Wh*Ww, 2
@@ -785,7 +785,13 @@ class BEiT(nn.Module):
         
         for i, blk in enumerate(self.blocks):
             if self.use_checkpoint:
-                vis_x = checkpoint.checkpoint(blk, vis_x, rel_pos_bias, training_window_size)
+                vis_x = checkpoint.checkpoint(
+                    blk,
+                    vis_x,
+                    rel_pos_bias,
+                    training_window_size,
+                    use_reentrant=False,
+                )
             else:
                 vis_x = blk(vis_x, rel_pos_bias=rel_pos_bias, training_window_size=training_window_size)
             if i in self.out_indices:
@@ -794,7 +800,13 @@ class BEiT(nn.Module):
         
         for i, grid_blk in enumerate(self.grid_blocks):
             if self.use_checkpoint:
-                grid_x = checkpoint.checkpoint(grid_blk, grid_x, rel_pos_bias, grid_training_window_size)
+                grid_x = checkpoint.checkpoint(
+                    grid_blk,
+                    grid_x,
+                    rel_pos_bias,
+                    grid_training_window_size,
+                    use_reentrant=False,
+                )
             else:
                 grid_x = grid_blk(grid_x, rel_pos_bias=rel_pos_bias, training_window_size=grid_training_window_size)
             if i in self.out_indices:
@@ -804,7 +816,12 @@ class BEiT(nn.Module):
         # import ipdb;ipdb.set_trace()
         for i, cross_blk in enumerate(self.cross_blocks):
             if self.use_checkpoint:
-                vis_x, grid_x = checkpoint.checkpoint(cross_blk, vis_x, grid_x)
+                vis_x, grid_x = checkpoint.checkpoint(
+                    cross_blk,
+                    vis_x,
+                    grid_x,
+                    use_reentrant=False,
+                )
             else:
                 vis_x, grid_x = cross_blk(vis_input = vis_x, grid_input = grid_x)
                 
@@ -862,6 +879,34 @@ def beit_large_patch16(pretrained=False, **kwargs):
         qkv_bias=True,
         norm_layer=partial(nn.LayerNorm, eps=1e-6),
         init_values=None,
+        **kwargs)
+    model.default_cfg = _cfg()
+    return model
+
+def deit_base_patch16(pretrained=False, **kwargs):
+    model = BEiT(
+        patch_size=16,
+        embed_dim=768,
+        depth=12,
+        num_heads=12,
+        mlp_ratio=4,
+        qkv_bias=True,
+        norm_layer=partial(nn.LayerNorm, eps=1e-6),
+        init_values=None,
+        **kwargs)
+    model.default_cfg = _cfg()
+    return model
+
+def mae_base_patch16(pretrained=False, **kwargs):
+    model = BEiT(
+        patch_size=16,
+        embed_dim=768,
+        depth=12,
+        num_heads=12,
+        mlp_ratio=4,
+        qkv_bias=True,
+        norm_layer=partial(nn.LayerNorm, eps=1e-6),
+        init_values=0.1,
         **kwargs)
     model.default_cfg = _cfg()
     return model
