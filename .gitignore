@@ -97,12 +97,6 @@ Thumbs.db
 
 # COCO annotations (can be regenerated)
 data/annotations/
-
-# Specific to this project - External repos (too large, clone separately)
-AdvancedLiterateMachinery/
-vgt_repo/
-detectron2/
-
 data.zip
 docs
 config.yml
